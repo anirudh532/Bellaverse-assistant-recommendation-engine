@@ -1,19 +1,28 @@
-# Core Web & API
+# --- Web / API ---
 fastapi
-uvicorn
-# Streamlit frontend
-streamlit
-requests
-# ML & NLP
-transformers
-torch
-pandas
-# PostgreSQL database
-psycopg2
+uvicorn[standard]
 python-dotenv
-# LangGraph DAG
+
+# --- Database (Postgres + pgvector) ---
+sqlalchemy>=2.0
+psycopg2-binary
+pgvector
+
+# --- Agents / orchestration ---
 langgraph
-# Additional utilities
-langchain
-# For testing
+openai
+
+# --- Embeddings (local, no API cost) ---
+sentence-transformers
+numpy
+
+# --- ML re-ranker ---
+scikit-learn
+joblib
+
+# --- Seed data generation ---
+faker
+
+# --- Testing ---
 pytest
+httpx

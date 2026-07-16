@@ -1,167 +1,158 @@
-# 🤖 Customer 360° Recommender System
+# Bellaverse AI-3: Forum Assistant & Recommendation Engine
 
-A modular AI-powered system that analyzes customer profiles, product usage, and behavioral signals to generate cross-sell and upsell opportunities — powered by **LangGraph**, **FastAPI**, **Streamlit**, and **Hugging Face Transformers**.
+An AI-powered system for the Bellaverse aesthetic-clinic doctor community: it
+summarizes forum discussions (consensus + differing viewpoints) and generates
+personalized, explainable content recommendations — built with **LangGraph**,
+**FastAPI**, **PostgreSQL + pgvector**, a rules/ML-blended ranking engine, and
+a **Next.js** frontend.
 
-![LangGraph](https://img.shields.io/badge/langgraph-modular-blue?style=flat-square)
-![Python](https://img.shields.io/badge/python-3.10+-blue.svg?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)
-
----
-
-## 🔍 What This Project Does
-
-This project uses a **LangGraph DAG** of AI agents to:
-- 🧠 Understand customer context from a PostgreSQL database or CSV
-- 📊 Analyze product usage and purchase history
-- 🔁 Suggest related/co-purchased product opportunities
-- 🎯 Score each opportunity based on business impact
-- 📝 Generate a natural-language **research report**
-- 🌐 Expose the entire pipeline via a **FastAPI endpoint**
-- 💻 Provide a beautiful **Streamlit dashboard** for business users
+This repo implements the AI-3 PRD/Technical Design (Forum Assistant + BEL-118
+Recommendation Content Engine) as a working proof of concept: real architecture,
+seeded demo data, and a UI to exercise every user story — not a production build.
 
 ---
 
-## 🧱 Project Architecture
+## What it does
 
-```mermaid
-flowchart TD
-    A[📥 Input: customer_id] --> B[👤 Customer Context Agent]
-    B --> C[📈 Purchase Pattern Agent]
-    C --> D[🔗 Product Affinity Agent]
-    D --> E[💡 Opportunity Scoring Agent]
-    E --> F[📝 Report Generator Agent]
-    F --> G[📤 Output: API + Streamlit]
+**Forum Assistant** (US-1 → US-4) — summarizes a post + all its comments,
+extracts key takeaways, identifies community consensus, and surfaces
+differing clinical viewpoints. Powered by an LLM (OpenAI), with hash-based
+freshness so it only regenerates once enough new comments land, and a fully
+offline extractive fallback so the app runs with zero API keys.
+
+**Recommendation Engine** (US-5 / BEL-118) — recommends forum discussions,
+articles, and clinical cases personalized to a doctor's declared interests and
+behavior. Deliberately **not** LLM-driven (team decision: "LLMs are not good
+for recommendation systems") — instead:
+
+1. **Candidate generation**: pgvector cosine similarity over content embeddings
+   (local `sentence-transformers` model, no API cost).
+2. **Rules scoring** (BEL-106 formula):
+   `score = w1*declared_match + w2*behavioral_relevance + w3*recency_velocity + w4*engagement_quality + w5*authority + w6*diversity - w7*safety_penalty`
+3. **ML re-ranker**: a scikit-learn classifier trained on real interaction/feedback
+   data, predicting engagement probability from the same feature vector as the
+   rules formula, blended in via `ML_BLEND_ALPHA`. Degrades gracefully to pure
+   rules scoring when no model has been trained yet (cold start).
+4. **Diversity capping** (greedy re-rank + hard cap per tag) so feeds aren't an
+   echo chamber, and **safety down-ranking** for moderation-flagged content
+   (never auto-removed — routed to human review).
+5. **Explainability + feedback loop**: every recommendation ships a
+   human-readable "why recommended" string and a score breakdown; doctors can
+   send "more/less like this" feedback that feeds back into ML training.
+
+---
+
+## Architecture
+
 ```
+web/                    Next.js 14 (App Router) frontend
+  app/forum/             forum list + post detail w/ AI summary card
+  app/recommendations/   personalized feed w/ explainability + feedback
+  app/profile/           doctor profile & preference editor
+  app/admin/             per-post analytics + moderation queue
+  app/page.tsx            home + "Seed Database" control w/ live progress
+
+app/                    FastAPI backend
+  models.py              SQLAlchemy models (pgvector-backed embeddings)
+  agents/
+    summarizer.py         Forum Assistant (LLM summarization + fallback)
+    recommender.py         candidate gen, rules scoring, diversity capping
+    rules.py                BEL-106 scoring formula + feature vector
+    content_understanding.py  topic tagging / clinical entity extraction
+    moderation.py            toxicity/quality heuristics
+    embeddings.py            local embedding generation
+  ml/
+    ranker.py               trains/serves the learned re-ranker
+  dag_forum.py            LangGraph DAG: fetch -> freshness -> summarize -> persist
+  dag_recommend.py        LangGraph DAG: profile -> candidates+score -> persist
+  routers/                 forum, recommendations, doctors, admin, seed
+  seed/                    demo data generator (aesthetic-clinic domain)
+```
+
 ---
 
-## 🚀 How to Run Locally
+## Setup
 
-### 🔧 Setup
+### 1. Database (Postgres + pgvector)
+
 ```bash
-# 1. Clone repo and enter project
-git clone https://github.com/yashdew3/langgraph-customer360-recommender.git
-cd langgraph-customer360-recommender
+docker compose up -d
+cp .env.example .env
+```
 
-# 2. Create virtual environment
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+### 2. Backend
 
-# 3. Install dependencies
+```bash
+python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-```
----
-
-### 🧬 Start Backend API
-```bash
 uvicorn app.api:app --reload
 ```
 
+API docs: http://localhost:8000/docs
 
-### 💻 Start Streamlit Frontend
-```bash
-streamlit run streamlit_app.py
-```
+To enable real LLM summaries, set `OPENAI_API_KEY` in `.env` (otherwise the
+Forum Assistant runs in extractive-fallback mode automatically).
 
-
-### 📂 Sample API Endpoint
-Test in browser or Swagger UI:
-```bash
-http://localhost:8000/recommendation?customer_id=C001
-```
-
-Open Swagger Docs:
-```bash
-http://localhost:8000/docs
-```
----
-
-## 🧠 Features
-- ✅ Modular agent system using LangGraph
-
-- ✅ FastAPI-based REST interface
-
-- ✅ PostgreSQL and CSV fallback support
-
-- ✅ Real-time product affinity via Hugging Face
-
-- ✅ Executive-ready research reports
-
-- ✅ Interactive Streamlit UI for business teams
-
-- ✅ Supports extension for new agents, LLMs, analytics
-
----
-
-## 📊 Technologies Used
-
-| Tech           | Purpose                       |
-| -------------- | ----------------------------- |
-| `LangGraph`    | Agent-based DAG orchestration |
-| `FastAPI`      | RESTful API backend           |
-| `Streamlit`    | Real-time frontend/dashboard  |
-| `PostgreSQL`   | Structured customer database  |
-| `Transformers` | Embedding and NLP scoring     |
-| `Uvicorn`      | ASGI web server for FastAPI   |
-
----
-
-## 🏗️ Folder Structure
+### 3. Frontend
 
 ```bash
-├── app/
-│   ├── agents/              # All 5 sub-agents
-│   ├── db.py                # PostgreSQL interface
-│   ├── dag.py               # LangGraph DAG pipeline
-│   └── api.py               # FastAPI endpoint
-│
-├── data/                    # Sample CSV + SQL
-│
-├── dashboard/  
-│   └── streamlit_app.py         # Streamlit frontend
-│
-├── requirements.txt
-├── .gitignore
-├── .env
-└── LICENSCE
-
+cd web
+cp .env.example .env.local
+npm install
+npm run dev
 ```
----
 
-## ✅ Example Output
-```json
-{
-  "executive_summary": "Edge Communications shows strong usage in Core Management Platform...",
-  "recommendations": [
-    {
-      "product": "AI Insights Module",
-      "score": 87,
-      "rationale": "Related to Workflow Automation; High product usage..."
-    }
-  ]
-}
+App: http://localhost:3000
+
+### 4. Seed demo data
+
+Click **Seed Database** on the home page (polls live progress), or:
+
+```bash
+curl -X POST http://localhost:8000/seed/run
+curl http://localhost:8000/seed/status
 ```
+
+This creates specialties, ~30 doctor profiles, forum threads with realistic
+agree/differ/toxic comment mixes, articles, clinical cases, synthetic
+interactions/feedback, and trains the ML re-ranker on the resulting data.
+
 ---
 
-## 🧪 Future Enhancements
-- 🧾 PDF report export (via WeasyPrint or PDFKit)
+## Tests
 
-- 🗃️ Add dynamic product catalog & segments
+```bash
+pytest
+```
 
-- 🧬 Integrate LangChain agents for richer LLM outputs
+Covers the rules-scoring formula and moderation heuristics (no DB required).
 
-- ☁️ Deploy with Docker, CI/CD, or Streamlit Sharing
 ---
 
-## 📄 License
-MIT License © Yash Dewangan
+## Key config (`.env`)
 
+| Variable | Purpose |
+|---|---|
+| `OPENAI_API_KEY` | Forum Assistant LLM + OpenAI embeddings (optional) |
+| `SUMMARIZATION_MODEL` | Chat model for summaries, e.g. `gpt-4o-mini` |
+| `EMBEDDING_PROVIDER` | `auto` (default), `openai`, `local`, or `hash` |
+| `EMBEDDING_MODEL` | e.g. `text-embedding-3-small` (OpenAI) or a sentence-transformers id |
+| `ML_BLEND_ALPHA` | Rules vs. ML ranker blend weight (0 = pure rules) |
+| `W_DECLARED_MATCH` ... `W_SAFETY_PENALTY` | BEL-106 scoring weights |
+| `DIVERSITY_CAP_PER_TAG` | Max recommendations per tag in a feed |
+| `SUMMARY_REFRESH_COMMENT_THRESHOLD` | New comments needed before a summary regenerates |
 
-## 💬 Let's Connect
-Feel free to connect or suggest improvements!
-- Built by **Yash Dewangan**
-- 🐙Github: [YashDewangan](https://github.com/yashdew3)
-- 📧Email: [yashdew06@gmail.com](mailto:yashdew06@gmail.com)
-- 🔗Linkedin: [YashDewangan](https://www.linkedin.com/in/yash-dewangan/)
+---
 
-## 🤝 Contributing
-Contributions, issues, and feature requests are welcome! Feel free to check the [issues page](https://github.com/yashdew3/langgraph-customer360-recommender/issues) (if you have one) or open a new issue to discuss changes. Pull requests are also appreciated.
+## Status vs. AI-3 doc
+
+Implements Areas B (profile/preferences), C (topic tagging, quality/toxicity
+scoring), D (candidate gen, scoring, diversity), E (feed + analytics UI), F
+(moderation hook, explainability, feedback loop), and G (Forum Assistant) from
+the BEL-118 epic as a single-process PoC. Not yet implemented: event-schema
+ingestion pipeline (Area A uses direct interaction writes rather than a
+formal event bus), and pgvectorscale/Qdrant escalation path (irrelevant at
+seed-data scale).
+
+## License
+MIT

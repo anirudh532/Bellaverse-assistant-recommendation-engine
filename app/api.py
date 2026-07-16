@@ -1,55 +1,49 @@
-from fastapi import FastAPI, Query
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.dag import run_pipeline
-# from app.pipeline import run_pipeline
-from fastapi.responses import JSONResponse
+
+from app.database import init_pgvector_extension, create_all_tables
+from app.routers import forum, recommendations, doctors, admin, seed
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_pgvector_extension()
+    create_all_tables()
+    yield
+
 
 app = FastAPI(
-    title="Customer 360° Recommender API",
+    title="Bellaverse AI-3: Forum Assistant & Recommendation Engine",
     description="""
-    📊 This API provides detailed cross-sell and upsell recommendations
-    using a LangGraph-powered modular agent system.
+    Doctor-community forum summarization (Forum Assistant) and a
+    rules + ML-blended recommendation engine for aesthetic-clinic
+    doctors, built on LangGraph.
 
-    🧠 Agents include:
-    - Customer context extraction
-    - Purchase pattern analysis
-    - Product affinity detection
-    - Opportunity scoring
-    - Research report generation
-
-    📈 Use `/recommendation` to fetch a complete research report for any customer.
+    - `/forum` - posts, comments, AI summary/consensus (US-1..US-4)
+    - `/recommendations` - personalized feed, explainability, feedback loop (US-5)
+    - `/doctors` - profile & preferences
+    - `/admin` - per-post analytics, moderation queue
+    - `/seed` - populate the database with demo data
     """,
     version="1.0.0",
-    contact={
-        "name": "Yash Dewangan",
-        "url": "https://github.com/yashdew3/LangGraph-Customer360-Recommender",
-        "email": "yashdew06@gmail.com",
-    }
+    lifespan=lifespan,
 )
 
-# Allow all CORS (optional: secure if needed)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
-    allow_headers=["*"]
+    allow_headers=["*"],
 )
 
-@app.get("/recommendation", summary="Get customer recommendation report", tags=["Recommendation"])
-def get_recommendation(
-    customer_id: str = Query(..., description="Customer ID like 'C001'")
-):
-    """
-    🎯 Generate a cross-sell/upsell research report for the given customer.
+app.include_router(forum.router)
+app.include_router(recommendations.router)
+app.include_router(doctors.router)
+app.include_router(admin.router)
+app.include_router(seed.router)
 
-    **Returns:**
-    - `report_text`: Full natural-language research report
-    - `executive_summary`: Short summary of key findings
-    - `recommendations`: Structured list of product recommendations
-    """
-    result = run_pipeline(customer_id)
 
-    if "error" in result:
-        return JSONResponse(status_code=404, content={"error": result["error"]})
-
-    return result
+@app.get("/", tags=["Health"])
+def health():
+    return {"status": "ok", "service": "bellaverse-ai3-backend"}
