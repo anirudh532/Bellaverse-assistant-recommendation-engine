@@ -17,6 +17,7 @@ import json
 from typing import Dict, List
 
 from app.config import settings
+from app.text_utils import truncate_title, truncate_body, truncate_comment
 
 _client = None
 
@@ -62,9 +63,22 @@ matching this schema:
 
 
 def _build_user_prompt(title: str, post_body: str, comments: List[Dict]) -> str:
-    lines = [f"POST TITLE: {title}", f"POST BODY:\n{post_body}", "", f"COMMENTS ({len(comments)}):"]
-    for i, c in enumerate(comments, 1):
-        lines.append(f"[{i}] Dr. {c.get('author_name', 'Unknown')}: {c.get('body', '')}")
+    # Defensive re-truncation: content is already capped at write-time
+    # (app/text_utils.py via the forum router / seed generator), but this
+    # keeps the LLM prompt - and therefore token cost - bounded even for
+    # rows written before those limits existed.
+    title = truncate_title(title)
+    post_body = truncate_body(post_body)
+
+    total_comments = len(comments)
+    capped_comments = comments[: settings.MAX_COMMENTS_PER_SUMMARY]
+
+    lines = [f"POST TITLE: {title}", f"POST BODY:\n{post_body}", "", f"COMMENTS ({total_comments}):"]
+    for i, c in enumerate(capped_comments, 1):
+        body = truncate_comment(c.get("body", ""))
+        lines.append(f"[{i}] Dr. {c.get('author_name', 'Unknown')}: {body}")
+    if total_comments > len(capped_comments):
+        lines.append(f"... and {total_comments - len(capped_comments)} more comments not shown (token limit).")
     lines.append(
         "\nSummarize this discussion for a busy doctor joining late. "
         "Identify the community consensus and any meaningfully differing "

@@ -3,13 +3,21 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import init_pgvector_extension, create_all_tables
-from app.routers import forum, recommendations, doctors, admin, seed
+from app.routers import forum, recommendations, doctors, admin, seed, content, pipelines
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from app.config import settings
+
     init_pgvector_extension()
     create_all_tables()
+    # In production the feed is recomputed by Celery workers over Redis. When
+    # not running pure-Celery (local dev / no broker), pre-start the in-process
+    # fallback worker so recompute events still get processed.
+    if (settings.FEED_TASK_MODE or "auto").lower() != "celery":
+        from app.tasks import start_worker
+        start_worker()
     yield
 
 
@@ -23,6 +31,7 @@ app = FastAPI(
     - `/forum` - posts, comments, AI summary/consensus (US-1..US-4)
     - `/recommendations` - personalized feed, explainability, feedback loop (US-5)
     - `/doctors` - profile & preferences
+    - `/content` - articles, clinical cases, interaction/view tracking
     - `/admin` - per-post analytics, moderation queue
     - `/seed` - populate the database with demo data
     """,
@@ -40,8 +49,10 @@ app.add_middleware(
 app.include_router(forum.router)
 app.include_router(recommendations.router)
 app.include_router(doctors.router)
+app.include_router(content.router)
 app.include_router(admin.router)
 app.include_router(seed.router)
+app.include_router(pipelines.router)
 
 
 @app.get("/", tags=["Health"])

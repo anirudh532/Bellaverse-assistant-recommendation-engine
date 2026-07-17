@@ -39,10 +39,19 @@ export interface Comment {
   post_id: string;
   author_id: string;
   author_name: string | null;
+  author_avatar_seed: string | null;
+  parent_comment_id: string | null;
   body: string;
   toxicity_score: number;
   moderation_status: string;
+  like_count: number;
+  liked_by_me: boolean;
   created_at: string;
+}
+
+/** Client-side nested tree built from the flat Comment[] the API returns. */
+export interface CommentNode extends Comment {
+  children: CommentNode[];
 }
 
 export interface DifferingViewpoint {
@@ -75,6 +84,28 @@ export interface RecommendationItem {
   score_breakdown: Record<string, number>;
 }
 
+export interface Article {
+  id: string;
+  title: string;
+  body: string;
+  specialty_id: string | null;
+  tags: string[];
+  source: string;
+  quality_score: number;
+  published_at: string;
+}
+
+export interface ClinicalCase {
+  id: string;
+  title: string;
+  description: string;
+  outcome_summary: string;
+  specialty_id: string | null;
+  tags: string[];
+  quality_score: number;
+  published_at: string;
+}
+
 export interface ModerationFlag {
   id: string;
   content_type: string;
@@ -102,4 +133,17 @@ export interface SeedStatus {
   detail: string;
   done: boolean;
   error: string | null;
+}
+
+export interface Pipeline {
+  key: string;
+  title: string;
+  blurb: string;
+  code: string;
+}
+
+export interface FeedStatus {
+  status: "empty" | "pending" | "stale" | "ready";
+  reason: string;
+  generated_at: string | null;
 }

@@ -40,6 +40,16 @@ for recommendation systems") — instead:
    human-readable "why recommended" string and a score breakdown; doctors can
    send "more/less like this" feedback that feeds back into ML training.
 
+**Event-driven, pre-computed feeds (real recsys pattern).** Feeds are never
+scored on the request path. User actions (profile edits, feedback, engagement)
+emit events that enqueue a background recompute; a **Celery** worker (over
+**Redis**) rebuilds the ranked feed and materializes it into the
+`precomputed_feeds` table; the API just reads the stored result. A **Celery
+Beat** job periodically retrains the ranker and refreshes all feeds. Locally,
+if no Redis broker is running, the app transparently falls back to an
+in-process thread worker — so dev needs no broker, and `docker compose up`
+gives you the full Celery/Redis path.
+
 ---
 
 ## Architecture
@@ -65,7 +75,10 @@ app/                    FastAPI backend
     ranker.py               trains/serves the learned re-ranker
   dag_forum.py            LangGraph DAG: fetch -> freshness -> summarize -> persist
   dag_recommend.py        LangGraph DAG: profile -> candidates+score -> persist
-  routers/                 forum, recommendations, doctors, admin, seed
+  tasks.py                event dispatch: Celery when broker up, else thread worker
+  celery_app.py           Celery app + feed recompute task + periodic Beat job
+  pipelines.py            "behind the scenes" diagrams (served via /pipelines)
+  routers/                 forum, recommendations, content, doctors, admin, seed, pipelines
   seed/                    demo data generator (aesthetic-clinic domain)
 ```
 
@@ -73,14 +86,27 @@ app/                    FastAPI backend
 
 ## Setup
 
-### 1. Database (Postgres + pgvector)
+### Option A — everything in Docker (Postgres + Redis + API + Celery worker + Beat)
 
 ```bash
-docker compose up -d
 cp .env.example .env
+docker compose up --build
 ```
 
-### 2. Backend
+This starts `postgres`, `redis`, `api` (port 8000), a Celery `worker`, and
+`beat`. Inside the compose network `FEED_TASK_MODE=celery`, so feed recomputes
+flow through the real Celery/Redis path.
+
+### Option B — infra in Docker, backend on your machine
+
+**1. Infra (Postgres + Redis):**
+
+```bash
+cp .env.example .env
+docker compose up -d postgres redis
+```
+
+**2. Backend API:**
 
 ```bash
 python -m venv venv && source venv/bin/activate
@@ -88,7 +114,17 @@ pip install -r requirements.txt
 uvicorn app.api:app --reload
 ```
 
-API docs: http://localhost:8000/docs
+**3. Celery worker (feed recomputes) — optional locally:**
+
+```bash
+celery -A app.celery_app.celery_app worker --loglevel=info --queues=feeds
+# optional periodic retrain + refresh:
+celery -A app.celery_app.celery_app beat --loglevel=info
+```
+
+If you skip the worker, set `FEED_TASK_MODE=auto` (the default) — with no
+reachable broker the API falls back to an in-process thread worker, so feeds
+still recompute. API docs: http://localhost:8000/docs
 
 To enable real LLM summaries, set `OPENAI_API_KEY` in `.env` (otherwise the
 Forum Assistant runs in extractive-fallback mode automatically).

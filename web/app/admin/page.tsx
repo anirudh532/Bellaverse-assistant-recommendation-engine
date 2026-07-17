@@ -1,97 +1,118 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
-import type { ForumPost, PostAnalytics, ModerationFlag } from "@/lib/types";
+import { ShieldCheck, BarChart3, Flag } from "lucide-react";
+import { usePosts, usePostAnalytics, useModerationQueue, useResolveFlag } from "@/lib/queries";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import PageHeader from "@/components/PageHeader";
 
 export default function AdminPage() {
-  const [posts, setPosts] = useState<ForumPost[]>([]);
+  const { data: posts } = usePosts();
   const [selectedPostId, setSelectedPostId] = useState<string>("");
-  const [analytics, setAnalytics] = useState<PostAnalytics | null>(null);
-  const [queue, setQueue] = useState<ModerationFlag[]>([]);
 
   useEffect(() => {
-    api.listPosts().then((list) => {
-      setPosts(list);
-      if (list.length) setSelectedPostId(list[0].id);
-    }).catch(() => {});
-    refreshQueue();
-  }, []);
+    if (posts && posts.length && !selectedPostId) setSelectedPostId(posts[0].id);
+  }, [posts, selectedPostId]);
 
-  useEffect(() => {
-    if (!selectedPostId) return;
-    api.getPostAnalytics(selectedPostId).then(setAnalytics).catch(() => setAnalytics(null));
-  }, [selectedPostId]);
-
-  const refreshQueue = () => {
-    api.getModerationQueue().then(setQueue).catch(() => {});
-  };
-
-  const resolve = async (flagId: string) => {
-    await api.resolveFlag(flagId);
-    refreshQueue();
-  };
+  const { data: analytics, isLoading: analyticsLoading } = usePostAnalytics(selectedPostId || null);
+  const { data: queue, isLoading: queueLoading } = useModerationQueue();
+  const resolveFlag = useResolveFlag();
 
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">Admin</h1>
-        <p className="text-sm text-slate-500">Per-post analytics and the human moderation review queue.</p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Admin"
+        icon={ShieldCheck}
+        pipeline="admin"
+        description="Per-post analytics and the human moderation review queue."
+      />
 
-      <section className="card space-y-3">
-        <h2 className="font-semibold text-slate-800">Post Analytics</h2>
-        <select
-          className="border border-slate-300 rounded-lg px-3 py-2 text-sm w-full"
-          value={selectedPostId}
-          onChange={(e) => setSelectedPostId(e.target.value)}
-        >
-          {posts.map((p) => (
-            <option key={p.id} value={p.id}>{p.title}</option>
-          ))}
-        </select>
+      <Tabs defaultValue="analytics">
+        <TabsList>
+          <TabsTrigger value="analytics" className="gap-1.5">
+            <BarChart3 className="h-3.5 w-3.5" /> Analytics
+          </TabsTrigger>
+          <TabsTrigger value="moderation" className="gap-1.5">
+            <Flag className="h-3.5 w-3.5" />
+            Moderation
+            {queue && queue.length > 0 && (
+              <Badge variant="warning" className="ml-1 px-1.5 py-0 text-[10px]">{queue.length}</Badge>
+            )}
+          </TabsTrigger>
+        </TabsList>
 
-        {analytics && (
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 mt-2">
-            {[
-              ["Views", analytics.view_count],
-              ["Likes", analytics.like_count],
-              ["Saves", analytics.save_count],
-              ["Comments", analytics.comment_count],
-              ["Recommended", analytics.recommended_count],
-              ["Avg Score", analytics.avg_recommendation_score],
-            ].map(([label, value]) => (
-              <div key={label as string} className="text-center bg-slate-50 rounded-lg py-3">
-                <div className="text-lg font-semibold text-slate-800">{value}</div>
-                <div className="text-xs text-slate-500">{label}</div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+        <TabsContent value="analytics">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Post Analytics</CardTitle>
+              <CardDescription>Select a post to see engagement + recommendation performance.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <select
+                className="w-full h-9 rounded-lg border border-input bg-background px-3 text-sm"
+                value={selectedPostId}
+                onChange={(e) => setSelectedPostId(e.target.value)}
+              >
+                {posts?.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+              </select>
 
-      <section className="card space-y-3">
-        <h2 className="font-semibold text-slate-800">Moderation Queue ({queue.length})</h2>
-        <p className="text-xs text-slate-400">
-          Flagged content is down-ranked automatically but never auto-removed - review and clear here.
-        </p>
-        <div className="space-y-2">
-          {queue.map((f) => (
-            <div key={f.id} className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <div>
-                <p className="text-sm text-slate-700">{f.reason}</p>
-                <p className="text-xs text-slate-400">
-                  {f.content_type} - toxicity {f.toxicity_score.toFixed(2)} - {new Date(f.created_at).toLocaleString()}
-                </p>
-              </div>
-              <button className="btn-secondary text-xs py-1" onClick={() => resolve(f.id)}>
-                Mark Reviewed
-              </button>
-            </div>
-          ))}
-          {queue.length === 0 && <p className="text-sm text-slate-400">Queue is empty.</p>}
-        </div>
-      </section>
+              {analyticsLoading && <Skeleton className="h-20 w-full" />}
+
+              {analytics && (
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+                  {[
+                    ["Views", analytics.view_count],
+                    ["Likes", analytics.like_count],
+                    ["Saves", analytics.save_count],
+                    ["Comments", analytics.comment_count],
+                    ["Recommended", analytics.recommended_count],
+                    ["Avg Score", analytics.avg_recommendation_score],
+                  ].map(([label, value]) => (
+                    <div key={label as string} className="text-center bg-secondary/60 rounded-lg py-3">
+                      <div className="text-lg font-semibold">{value}</div>
+                      <div className="text-xs text-muted-foreground mt-0.5">{label}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="moderation">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Moderation Queue</CardTitle>
+              <CardDescription>
+                Flagged content is down-ranked automatically but never auto-removed - review and clear here.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {queueLoading && <Skeleton className="h-16 w-full" />}
+              {!queueLoading && queue?.length === 0 && (
+                <p className="text-sm text-muted-foreground py-4 text-center">Queue is empty.</p>
+              )}
+              {queue?.map((f) => (
+                <div key={f.id} className="flex items-center justify-between gap-3 border-b border-border/60 last:border-0 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-sm">{f.reason}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {f.content_type} · toxicity {f.toxicity_score.toFixed(2)} · {new Date(f.created_at).toLocaleString()}
+                    </p>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => resolveFlag.mutate(f.id)} disabled={resolveFlag.isPending}>
+                    Mark Reviewed
+                  </Button>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

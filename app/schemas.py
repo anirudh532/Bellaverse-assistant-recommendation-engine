@@ -41,15 +41,24 @@ class CommentOut(BaseModel):
     post_id: str
     author_id: str
     author_name: Optional[str] = None
+    author_avatar_seed: Optional[str] = None
+    parent_comment_id: Optional[str] = None
     body: str
     toxicity_score: float
     moderation_status: str
+    like_count: int = 0
+    liked_by_me: bool = False
     created_at: datetime
 
 
 class CommentCreate(BaseModel):
     author_id: str
     body: str
+    parent_comment_id: Optional[str] = None
+
+
+class CommentLikeToggle(BaseModel):
+    doctor_id: str
 
 
 class ForumPostOut(BaseModel):
@@ -95,6 +104,40 @@ class ForumSummaryOut(BaseModel):
     stale: bool = False
 
 
+class ArticleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    title: str
+    body: str
+    specialty_id: Optional[str] = None
+    tags: List[str] = []
+    source: str = ""
+    quality_score: float
+    published_at: datetime
+
+
+class ClinicalCaseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    title: str
+    description: str
+    outcome_summary: str = ""
+    specialty_id: Optional[str] = None
+    tags: List[str] = []
+    quality_score: float
+    published_at: datetime
+
+
+class InteractionIn(BaseModel):
+    """Generic engagement-tracking payload - fired by the frontend whenever
+    a doctor views a piece of recommendable content, so admin analytics and
+    the ML ranker's training data reflect real usage, not just seed data."""
+    doctor_id: str
+    content_type: str  # "forum_post" | "article" | "clinical_case"
+    content_id: str
+    interaction_type: str = "view"  # "view" | "click" | "like" | "save"
+
+
 class RecommendationItem(BaseModel):
     content_type: str
     content_id: str
@@ -112,6 +155,19 @@ class RecommendationFeedbackIn(BaseModel):
     content_type: str
     content_id: str
     feedback: str  # "more_like_this" | "less_like_this"
+
+
+class FeedStatusOut(BaseModel):
+    status: str  # empty | pending | stale | ready
+    reason: str = ""
+    generated_at: Optional[datetime] = None
+
+
+class PipelineOut(BaseModel):
+    key: str
+    title: str
+    blurb: str
+    code: str  # Mermaid flowchart syntax
 
 
 class ModerationFlagOut(BaseModel):

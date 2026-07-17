@@ -44,4 +44,11 @@ def update_profile(doctor_id: str, update: DoctorProfileUpdate, db: Session = De
 
     db.commit()
     db.refresh(doctor)
+
+    # Preferences drive the ranking - emit an event so the background worker
+    # rebuilds this doctor's feed offline (real recsys pattern), rather than
+    # rescoring on the next request.
+    from app.tasks import enqueue_feed_recompute
+    enqueue_feed_recompute(doctor_id, reason="profile_updated")
+
     return doctor

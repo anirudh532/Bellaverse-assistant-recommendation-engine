@@ -12,6 +12,10 @@ pgvector
 langgraph
 openai
 
+# --- Background tasks (event-driven feed recompute) ---
+celery
+redis
+
 # --- Embeddings (local, no API cost) ---
 sentence-transformers
 numpy

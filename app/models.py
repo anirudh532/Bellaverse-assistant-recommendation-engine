@@ -15,7 +15,7 @@ from sqlalchemy import (
     Column, String, Text, ForeignKey, DateTime, Float, Integer,
     Enum as SAEnum, ARRAY, JSON, Boolean,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, backref
 from pgvector.sqlalchemy import Vector
 
 from app.database import Base
@@ -118,6 +118,7 @@ class Comment(Base):
     id = Column(String, primary_key=True, default=gen_uuid)
     post_id = Column(String, ForeignKey("forum_posts.id"))
     author_id = Column(String, ForeignKey("doctors.id"))
+    parent_comment_id = Column(String, ForeignKey("comments.id"), nullable=True)  # Reddit-style nested replies
     body = Column(Text, nullable=False)
 
     toxicity_score = Column(Float, default=0.0)
@@ -127,6 +128,23 @@ class Comment(Base):
 
     post = relationship("ForumPost", back_populates="comments")
     author = relationship("Doctor", back_populates="comments")
+    # Self-referential adjacency list for Reddit-style nested replies.
+    replies = relationship("Comment", backref=backref("parent", remote_side=[id]))
+    likes = relationship("CommentLike", back_populates="comment", cascade="all, delete-orphan")
+
+
+class CommentLike(Base):
+    """Lightweight like/upvote on a comment - doctor_id + comment_id unique
+    pair enforced at the application layer (toggle endpoint), not a DB
+    constraint, to keep the PoC schema simple."""
+    __tablename__ = "comment_likes"
+
+    id = Column(String, primary_key=True, default=gen_uuid)
+    comment_id = Column(String, ForeignKey("comments.id"))
+    doctor_id = Column(String, ForeignKey("doctors.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    comment = relationship("Comment", back_populates="likes")
 
 
 class ForumSummary(Base):
@@ -240,4 +258,23 @@ class RecommendationLog(Base):
     ml_score = Column(Float, default=0.0)
     score_breakdown = Column(JSON, default=dict)   # per-factor contributions
     explanation = Column(Text, default="")          # human-readable "why recommended"
+    generated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PrecomputedFeed(Base):
+    """Materialized per-doctor recommendation feed.
+
+    Real recommendation systems don't score candidates on the request path -
+    they precompute feeds offline (triggered by user events) and serve the
+    stored result. This table is that store: a background worker (app/tasks.py)
+    writes the ranked feed here whenever a doctor's profile/behaviour changes,
+    and the serving endpoint just reads it back. `status` lets the UI show
+    when a feed is being refreshed after an action.
+    """
+    __tablename__ = "precomputed_feeds"
+
+    doctor_id = Column(String, ForeignKey("doctors.id"), primary_key=True)
+    items = Column(JSON, default=list)              # list[RecommendationItem dicts]
+    status = Column(String, default="ready")         # ready | stale | pending
+    reason = Column(String, default="")              # what triggered the last (re)compute
     generated_at = Column(DateTime, default=datetime.utcnow)

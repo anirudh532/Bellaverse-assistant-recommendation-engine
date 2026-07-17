@@ -10,6 +10,14 @@ interaction data.
 Runs synchronously in a background thread (see app/routers/seed.py) and
 reports progress via app/seed_progress.py for the Next.js "Seed Database"
 button to poll.
+
+Cost control: doctors, forum posts, articles, and clinical cases are each
+capped at 10 records (see MAX_* constants below), content embeddings are
+computed in batched calls (one API call per content type instead of one per
+item), doctor-interest embeddings used for ML training are computed once per
+doctor and cached (not once per interaction row), and only a handful of
+forum posts get an eager LLM summary at seed time - the rest summarize
+lazily, on-demand, the first time a doctor opens them.
 """
 import random
 from datetime import datetime, timedelta
@@ -19,20 +27,31 @@ from faker import Faker
 from app.database import session_scope, init_pgvector_extension, create_all_tables
 from app import seed_progress
 from app.models import (
-    Specialty, Doctor, ForumPost, Comment, Article, ClinicalCase,
+    Specialty, Doctor, ForumPost, Comment, CommentLike, Article, ClinicalCase,
     Interaction, InteractionType, ContentType, RecommendationFeedback,
     FeedbackType, ModerationFlag, ModerationStatus, ForumSummary, RecommendationLog,
+    PrecomputedFeed, gen_uuid,
 )
-from app.agents.embeddings import embed_text
+from app.agents.embeddings import embed_batch
 from app.agents.content_understanding import classify_topics
 from app.agents.moderation import score_toxicity, moderation_status_for_score, score_quality
 from app.agents import rules
 from app.ml import ranker as ml_ranker
+from app.text_utils import truncate_title, truncate_body, truncate_comment
 from app.seed.content_bank import SPECIALTIES, FORUM_POSTS, COMMENT_TEMPLATES, ARTICLES, CLINICAL_CASES
 
 fake = Faker()
 
-N_DOCTORS = 32
+# Hard caps on every record type that drives an OpenAI API call (embeddings +
+# LLM summarization), so seeding stays cheap and predictable regardless of
+# how large the content_bank templates grow.
+MAX_DOCTORS = 10
+MAX_FORUM_POSTS = 10
+MAX_ARTICLES = 10
+MAX_CLINICAL_CASES = 10
+MAX_EAGER_SUMMARIES = 3  # LLM chat-completion calls are the priciest - keep this small
+
+N_DOCTORS = MAX_DOCTORS
 INTEREST_POOL = [
     "botulinum_toxin", "dermal_fillers", "laser_treatments", "thread_lifts",
     "skincare", "body_contouring", "patient_safety", "practice_management",
@@ -44,8 +63,8 @@ CONTENT_PREF_POOL = ["forum_post", "article", "clinical_case"]
 def _clear_all(db):
     # Children before parents to respect foreign key constraints.
     for model in [
-        RecommendationLog, ForumSummary, Interaction, RecommendationFeedback,
-        ModerationFlag, Comment, ForumPost, Article, ClinicalCase, Doctor, Specialty,
+        PrecomputedFeed, RecommendationLog, ForumSummary, Interaction, RecommendationFeedback,
+        ModerationFlag, CommentLike, Comment, ForumPost, Article, ClinicalCase, Doctor, Specialty,
     ]:
         db.query(model).delete()
     db.commit()
@@ -89,21 +108,24 @@ def run_seed():
             doctors.append(d)
         db.flush()
 
-        seed_progress.update("forum_posts", 20, "Creating forum posts")
+        seed_progress.update("forum_posts", 20, f"Creating up to {MAX_FORUM_POSTS} forum posts")
         posts = []
         now = datetime.utcnow()
-        for i, tmpl in enumerate(FORUM_POSTS):
+        selected_posts = random.sample(FORUM_POSTS, k=min(MAX_FORUM_POSTS, len(FORUM_POSTS)))
+        for i, tmpl in enumerate(selected_posts):
             author = random.choice(doctors)
             created_at = now - timedelta(days=random.randint(0, 60), hours=random.randint(0, 23))
-            tags = classify_topics(tmpl["title"] + " " + tmpl["body"])
-            toxicity = score_toxicity(tmpl["body"])
+            title = truncate_title(tmpl["title"])
+            body = truncate_body(tmpl["body"])
+            tags = classify_topics(title + " " + body)
+            toxicity = score_toxicity(body)
             post = ForumPost(
-                title=tmpl["title"],
-                body=tmpl["body"],
+                title=title,
+                body=body,
                 author_id=author.id,
                 specialty_id=author.specialty_id,
                 tags=tags,
-                quality_score=score_quality(tmpl["body"]),
+                quality_score=score_quality(body),
                 toxicity_score=toxicity,
                 moderation_status=moderation_status_for_score(toxicity),
                 created_at=created_at,
@@ -113,47 +135,84 @@ def run_seed():
             posts.append(post)
         db.flush()
 
-        seed_progress.update("comments", 30, "Generating comment threads")
-        for post in posts:
-            n_comments = random.randint(3, 14)
-            commenters = random.sample(doctors, k=min(n_comments, len(doctors)))
-            for j, commenter in enumerate(commenters):
-                roll = random.random()
-                if roll < 0.55:
-                    body = random.choice(COMMENT_TEMPLATES["agree"])
-                elif roll < 0.85:
-                    body = random.choice(COMMENT_TEMPLATES["differ"])
-                elif roll < 0.95:
-                    body = random.choice(COMMENT_TEMPLATES["question"])
-                else:
-                    body = random.choice(COMMENT_TEMPLATES["toxic"])
-                toxicity = score_toxicity(body)
-                comment = Comment(
-                    post_id=post.id,
-                    author_id=commenter.id,
-                    body=body,
+        seed_progress.update("comments", 30, "Generating Reddit-style comment threads (with replies + likes)")
+
+        def _random_comment_body(toxic_chance: float) -> str:
+            roll = random.random()
+            if roll < toxic_chance:
+                return random.choice(COMMENT_TEMPLATES["toxic"])
+            roll = random.random()
+            if roll < 0.55:
+                return random.choice(COMMENT_TEMPLATES["agree"])
+            if roll < 0.85:
+                return random.choice(COMMENT_TEMPLATES["differ"])
+            return random.choice(COMMENT_TEMPLATES["question"])
+
+        def _add_comment(post, author, parent_id, created_at):
+            body = truncate_comment(_random_comment_body(toxic_chance=0.05))
+            toxicity = score_toxicity(body)
+            comment = Comment(
+                id=gen_uuid(),
+                post_id=post.id,
+                author_id=author.id,
+                parent_comment_id=parent_id,
+                body=body,
+                toxicity_score=toxicity,
+                moderation_status=moderation_status_for_score(toxicity),
+                created_at=created_at,
+            )
+            db.add(comment)
+            if toxicity >= 0.4:
+                db.add(ModerationFlag(
+                    content_type=ContentType.forum_post,
+                    content_id=post.id,
+                    reason="Toxic/polarizing comment detected in thread",
                     toxicity_score=toxicity,
-                    moderation_status=moderation_status_for_score(toxicity),
-                    created_at=post.created_at + timedelta(hours=j + 1, minutes=random.randint(0, 59)),
-                )
-                db.add(comment)
-                if toxicity >= 0.4:
-                    db.add(ModerationFlag(
-                        content_type=ContentType.forum_post,
-                        content_id=post.id,
-                        reason="Toxic/polarizing comment detected in thread",
-                        toxicity_score=toxicity,
-                        status=ModerationStatus.pending_review,
-                    ))
+                    status=ModerationStatus.pending_review,
+                ))
+            return comment
+
+        all_comments = []
+        for post in posts:
+            n_top_level = random.randint(3, 10)
+            top_level_authors = random.sample(doctors, k=min(n_top_level, len(doctors)))
+            clock = post.created_at
+
+            for j, author in enumerate(top_level_authors):
+                clock = clock + timedelta(hours=j + 1, minutes=random.randint(0, 59))
+                top_comment = _add_comment(post, author, parent_id=None, created_at=clock)
+                all_comments.append(top_comment)
+
+                # Grow a reply sub-thread under this top-level comment with
+                # decreasing probability per depth level, like a real thread.
+                parent = top_comment
+                depth = 0
+                while depth < 3 and random.random() < (0.45 if depth == 0 else 0.25):
+                    replier = random.choice(doctors)
+                    clock = clock + timedelta(minutes=random.randint(15, 120))
+                    reply = _add_comment(post, replier, parent_id=parent.id, created_at=clock)
+                    all_comments.append(reply)
+                    parent = reply
+                    depth += 1
         db.flush()
 
-        seed_progress.update("articles", 45, "Creating educational articles")
+        seed_progress.update("comment_likes", 38, "Simulating comment likes")
+        for c in all_comments:
+            likers = random.sample(doctors, k=random.randint(0, min(4, len(doctors) - 1)))
+            for liker in likers:
+                if liker.id == c.author_id:
+                    continue
+                db.add(CommentLike(comment_id=c.id, doctor_id=liker.id))
+        db.flush()
+
+        seed_progress.update("articles", 45, f"Creating up to {MAX_ARTICLES} educational articles")
         articles = []
-        for tmpl in ARTICLES:
+        selected_articles = random.sample(ARTICLES, k=min(MAX_ARTICLES, len(ARTICLES)))
+        for tmpl in selected_articles:
             specialty = random.choice(specialties)
             a = Article(
-                title=tmpl["title"],
-                body=tmpl["body"],
+                title=truncate_title(tmpl["title"]),
+                body=truncate_body(tmpl["body"]),
                 specialty_id=specialty.id,
                 tags=tmpl["tags"],
                 quality_score=round(random.uniform(0.6, 0.95), 2),
@@ -163,16 +222,17 @@ def run_seed():
             articles.append(a)
         db.flush()
 
-        seed_progress.update("clinical_cases", 55, "Creating clinical cases")
+        seed_progress.update("clinical_cases", 55, f"Creating up to {MAX_CLINICAL_CASES} clinical cases")
         cases = []
-        for tmpl in CLINICAL_CASES:
+        selected_cases = random.sample(CLINICAL_CASES, k=min(MAX_CLINICAL_CASES, len(CLINICAL_CASES)))
+        for tmpl in selected_cases:
             specialty = random.choice(specialties)
             c = ClinicalCase(
-                title=tmpl["title"],
-                description=tmpl["description"],
+                title=truncate_title(tmpl["title"]),
+                description=truncate_body(tmpl["description"]),
                 specialty_id=specialty.id,
                 tags=tmpl["tags"],
-                outcome_summary=tmpl["outcome_summary"],
+                outcome_summary=truncate_body(tmpl["outcome_summary"]),
                 quality_score=round(random.uniform(0.6, 0.95), 2),
                 published_at=now - timedelta(days=random.randint(0, 90)),
             )
@@ -180,13 +240,16 @@ def run_seed():
             cases.append(c)
         db.flush()
 
-        seed_progress.update("embeddings", 65, "Computing content embeddings")
-        for post in posts:
-            post.embedding = embed_text(post.title + " " + post.body)
-        for a in articles:
-            a.embedding = embed_text(a.title + " " + a.body)
-        for c in cases:
-            c.embedding = embed_text(c.title + " " + c.description)
+        seed_progress.update("embeddings", 65, "Computing content embeddings (batched to minimize API calls)")
+        if posts:
+            for post, vec in zip(posts, embed_batch([p.title + " " + p.body for p in posts])):
+                post.embedding = vec
+        if articles:
+            for a, vec in zip(articles, embed_batch([a.title + " " + a.body for a in articles])):
+                a.embedding = vec
+        if cases:
+            for c, vec in zip(cases, embed_batch([c.title + " " + c.description for c in cases])):
+                c.embedding = vec
         db.flush()
 
         seed_progress.update("interactions", 75, "Simulating doctor activity & interactions")
@@ -237,15 +300,34 @@ def run_seed():
                 ))
         db.flush()
 
-        seed_progress.update("summaries", 88, "Generating initial Forum Assistant summaries")
-        _generate_initial_summaries(db, posts[:5])
+        seed_progress.update(
+            "summaries", 88,
+            f"Generating {min(MAX_EAGER_SUMMARIES, len(posts))} initial Forum Assistant summaries "
+            f"(the rest generate lazily on first view)",
+        )
+        _generate_initial_summaries(db, posts[:MAX_EAGER_SUMMARIES])
 
-        seed_progress.update("ml_training", 94, "Training the recommendation ML re-ranker")
+        seed_progress.update("ml_training", 92, "Training the recommendation ML re-ranker")
         metrics = _train_ranker(db)
+        doctor_ids = [d.id for d in doctors]
+
+    # Pre-compute each doctor's feed up-front (the "offline" pass real recsys
+    # do), so first load is instant and there's nothing to score on the
+    # request path. Runs after the seeding transaction commits so the ranker
+    # and embeddings are all persisted.
+    from app.tasks import recompute_now
+    for i, doctor_id in enumerate(doctor_ids):
+        pct = 94 + int(5 * (i + 1) / max(len(doctor_ids), 1))
+        seed_progress.update("feeds", pct, f"Pre-computing personalized feeds ({i + 1}/{len(doctor_ids)})")
+        try:
+            recompute_now(doctor_id, reason="seed")
+        except Exception:
+            pass
 
     seed_progress.finish(
-        f"Seeded {len(specialties)} specialties, {N_DOCTORS} doctors, {len(posts)} posts, "
-        f"{len(articles)} articles, {len(cases)} clinical cases. "
+        f"Seeded {len(specialties)} specialties, {N_DOCTORS} doctors, {len(posts)} posts "
+        f"({len(all_comments)} comments incl. replies), {len(articles)} articles, "
+        f"{len(cases)} clinical cases. "
         f"ML ranker: {metrics.get('model_type')} (n={metrics.get('n_samples')}, "
         f"auc={metrics.get('auc')})."
     )
@@ -272,6 +354,16 @@ def _train_ranker(db):
     rows = db.query(Interaction).all()
     doctor_cache = {d.id: d for d in db.query(DoctorModel).all()}
 
+    # Compute each doctor's interest embedding ONCE (batched into a single API
+    # call) instead of once per interaction/feedback row - the latter could
+    # mean hundreds of redundant embedding calls for identical doctor text.
+    doctor_embedding_cache = {}
+    interest_pairs = [(d.id, ", ".join(d.interests)) for d in doctor_cache.values() if d.interests]
+    if interest_pairs:
+        ids, texts = zip(*interest_pairs)
+        vecs = embed_batch(list(texts))
+        doctor_embedding_cache = dict(zip(ids, vecs))
+
     X, y = [], []
     max_engagement = 1.0
     engagement_cache = {}
@@ -290,7 +382,7 @@ def _train_ranker(db):
         eng = engagement_cache[key]
         max_engagement = max(max_engagement, eng)
 
-        doctor_interest_embedding = embed_text(", ".join(doctor.interests)) if doctor.interests else None
+        doctor_interest_embedding = doctor_embedding_cache.get(doctor.id)
         feats = {
             "declared_match": rules.declared_match(doctor.interests or [], getattr(content, "tags", []) or []),
             "behavioral_relevance": rules.behavioral_relevance(doctor_interest_embedding, content.embedding),
@@ -312,7 +404,7 @@ def _train_ranker(db):
         doctor = doctor_cache.get(fb.doctor_id)
         if content is None or doctor is None or getattr(content, "embedding", None) is None:
             continue
-        doctor_interest_embedding = embed_text(", ".join(doctor.interests)) if doctor.interests else None
+        doctor_interest_embedding = doctor_embedding_cache.get(doctor.id)
         feats = {
             "declared_match": rules.declared_match(doctor.interests or [], getattr(content, "tags", []) or []),
             "behavioral_relevance": rules.behavioral_relevance(doctor_interest_embedding, content.embedding),

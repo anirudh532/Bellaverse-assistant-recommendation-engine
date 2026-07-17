@@ -1,47 +1,56 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { Sparkles, RefreshCw } from "lucide-react";
+import { useFeed, useFeedStatus } from "@/lib/queries";
 import { useDoctor } from "@/lib/doctor-context";
-import type { RecommendationItem } from "@/lib/types";
 import RecommendationCard from "@/components/RecommendationCard";
+import PageHeader from "@/components/PageHeader";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Card } from "@/components/ui/card";
 
 export default function RecommendationsPage() {
   const { doctorId } = useDoctor();
-  const [items, setItems] = useState<RecommendationItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { data: items, isLoading, isError } = useFeed(doctorId);
+  const { data: status } = useFeedStatus(doctorId);
 
-  useEffect(() => {
-    if (!doctorId) return;
-    setLoading(true);
-    setError(null);
-    api
-      .getFeed(doctorId)
-      .then(setItems)
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
-  }, [doctorId]);
+  const recomputing = status?.status === "stale" || status?.status === "pending";
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">For You</h1>
-        <p className="text-sm text-slate-500">
-          Personalized via a rules + ML-blended scoring engine (no LLM in the loop) - discussions,
-          articles, and clinical cases ranked for this doctor.
-        </p>
-      </div>
+      <PageHeader
+        title="For You"
+        icon={Sparkles}
+        pipeline="recommendations"
+        description="Pre-computed by a background worker whenever your profile or activity changes (real recsys pattern) - a rules + ML-blended engine, no LLM in the loop."
+      />
 
-      {!doctorId && <p className="text-sm text-slate-500">Select a doctor from the top nav to see recommendations.</p>}
-      {loading && <p className="text-sm text-slate-500">Scoring candidates...</p>}
-      {error && <p className="text-sm text-red-500">Couldn't load recommendations ({error}).</p>}
-      {!loading && doctorId && items.length === 0 && !error && (
-        <p className="text-sm text-slate-500">No recommendations yet - seed the database from the Home page.</p>
+      {recomputing && (
+        <Card className="p-3 flex items-center gap-2 text-sm text-primary bg-accent/40 border-accent animate-in">
+          <RefreshCw className="h-4 w-4 animate-spin" />
+          Personalizing your feed in the background…
+        </Card>
+      )}
+
+      {isLoading && (
+        <div className="grid sm:grid-cols-2 gap-4">
+          {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-48 w-full" />)}
+        </div>
+      )}
+
+      {isError && (
+        <Card className="p-6 text-sm text-muted-foreground text-center">
+          Couldn't load recommendations.
+        </Card>
+      )}
+
+      {!isLoading && items?.length === 0 && !isError && (
+        <Card className="p-8 text-sm text-muted-foreground text-center">
+          No recommendations yet - seed the database from the Dashboard.
+        </Card>
       )}
 
       <div className="grid sm:grid-cols-2 gap-4">
-        {items.map((item) => (
+        {items?.map((item) => (
           <RecommendationCard key={`${item.content_type}-${item.content_id}`} item={item} />
         ))}
       </div>

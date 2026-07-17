@@ -16,7 +16,7 @@ class Settings:
     POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
     POSTGRES_PASSWORD: str = os.getenv("POSTGRES_PASSWORD", "password")
     POSTGRES_HOST: str = os.getenv("POSTGRES_HOST", "localhost")
-    POSTGRES_PORT: str = os.getenv("POSTGRES_PORT", "5432")
+    POSTGRES_PORT: str = os.getenv("POSTGRES_PORT", "5433")
 
     @property
     def DATABASE_URL(self) -> str:
@@ -40,6 +40,17 @@ class Settings:
         else "sentence-transformers/all-MiniLM-L6-v2",
     )
     EMBEDDING_DIM: int = int(os.getenv("EMBEDDING_DIM", "384"))
+
+    # --- Content length limits (character counts) ---
+    # Bounds how much text ever gets sent to the LLM or embeddings API per
+    # item, regardless of how long a doctor's post/comment actually is.
+    # Applied at write-time (forum router, seed generator) and again
+    # defensively right before any LLM/embedding call.
+    MAX_TITLE_LENGTH: int = int(os.getenv("MAX_TITLE_LENGTH", "200"))
+    MAX_CONTENT_LENGTH: int = int(os.getenv("MAX_CONTENT_LENGTH", "2000"))       # post/article/case body
+    MAX_COMMENT_LENGTH: int = int(os.getenv("MAX_COMMENT_LENGTH", "500"))
+    MAX_COMMENTS_PER_SUMMARY: int = int(os.getenv("MAX_COMMENTS_PER_SUMMARY", "40"))
+    MAX_EMBEDDING_INPUT_CHARS: int = int(os.getenv("MAX_EMBEDDING_INPUT_CHARS", "8000"))  # hard safety net
 
     # --- Recommendation scoring weights (w1-w7, see BEL-106 scoring formula) ---
     # score = w1*declared_match + w2*behavioral_relevance + w3*recency_velocity
@@ -65,6 +76,24 @@ class Settings:
 
     # Model artifact path for the trained ML ranker
     ML_MODEL_PATH: str = os.getenv("ML_MODEL_PATH", os.path.join(os.path.dirname(__file__), "ml", "ranker_model.joblib"))
+
+    # --- Background tasks (Celery + Redis) ---
+    # The recommendation feed is rebuilt off the request path by a background
+    # worker. In production that's Celery over Redis; locally, if no broker is
+    # reachable, we fall back to an in-process thread worker automatically.
+    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+    CELERY_RESULT_BACKEND: str = os.getenv("CELERY_RESULT_BACKEND", os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+
+    # How feed recompute events are dispatched:
+    #   auto   -> use Celery if the broker is reachable, else in-process thread worker
+    #   celery -> always Celery (error if broker down)
+    #   thread -> always the in-process thread worker (no broker needed)
+    #   sync   -> run inline on the request (simplest; only for debugging)
+    FEED_TASK_MODE: str = os.getenv("FEED_TASK_MODE", "auto")
+
+    # Celery Beat: periodically retrain the ranker + refresh feeds (minutes).
+    PERIODIC_REFRESH_MINUTES: int = int(os.getenv("PERIODIC_REFRESH_MINUTES", "30"))
 
 
 settings = Settings()

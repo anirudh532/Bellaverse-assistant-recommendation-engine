@@ -106,7 +106,10 @@ def embed_text(text: str) -> list:
 
 
 def embed_batch(texts: list) -> list:
-    cleaned = [(t or "").strip() or "empty" for t in texts]
+    # Hard safety net: no single embedding input should ever exceed this,
+    # regardless of whether the caller already truncated (app/text_utils.py).
+    max_chars = settings.MAX_EMBEDDING_INPUT_CHARS
+    cleaned = [((t or "").strip() or "empty")[:max_chars] for t in texts]
     provider = _provider()
 
     if provider == "openai":

@@ -266,7 +266,7 @@ CLINICAL_CASES = [
         "description": (
             "Case walkthrough of a suspected ophthalmic artery occlusion following "
             "glabellar filler injection, including timeline of hyaluronidase administration "
-            "and ophthalmology co-management.",
+            "and ophthalmology co-management."
         ),
         "outcome_summary": "Partial visual field recovery at 6 months; case used for internal training.",
         "tags": ["dermal_fillers", "patient_safety"],
@@ -294,7 +294,7 @@ CLINICAL_CASES = [
         "title": "Masseter Botox for Bruxism-Related TMJ Pain",
         "description": (
             "41-year-old with chronic bruxism and TMJ pain treated with 30U per side "
-            "botulinumtoxinA to masseter, tracked over 3 treatment cycles.",
+            "botulinumtoxinA to masseter, tracked over 3 treatment cycles."
         ),
         "outcome_summary": "Self-reported pain scores dropped from 7/10 to 2/10 by cycle 3.",
         "tags": ["botulinum_toxin", "patient_safety"],
